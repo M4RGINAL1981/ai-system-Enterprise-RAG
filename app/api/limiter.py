@@ -18,7 +18,7 @@ class MemoryRateLimiter:
         with self.lock:
             now = self.clock()
             recent = self.history[client_id]
-            while recent and recent[0] <= 0 - self.window:
+            while recent and recent[0] <= now - self.window:
                 recent.popleft()
             if len(recent) >= self.limit:
                 wait = max(1, ceil(recent[0] + self.window - now))
