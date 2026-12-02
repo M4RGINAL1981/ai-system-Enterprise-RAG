@@ -43,8 +43,6 @@ def extract_chunks_from_pdf(pdf_path: Path) -> pd.DataFrame:
         if len(cleaned) < 20:
             continue
 
-        # Разделение прав доступа для будущего RBAC (ЛР № 7):
-        # 1-89 стр. — общие условия для клиентов; 90-172 стр. — анкеты и внутренние формы
         access_group = "client" if page_idx <= 89 else "staff"
 
         start = 0

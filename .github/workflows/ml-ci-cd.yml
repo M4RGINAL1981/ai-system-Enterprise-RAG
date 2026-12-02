@@ -19,23 +19,23 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Установка зависимостей (CPU PyTorch + requirements)
+      - name: Установка зависимостей
         run: |
-          pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+          pip install --no-cache-dir torch --index-url https://pytorch.org
           pip install --no-cache-dir -r requirements.txt
 
-      - name: Запуск автотестов (Unit, API, Resilience Fallback)
-        run: python -m pytest tests/test_component.py tests/test_api.py tests/test_resilience.py -v
+      - name: Запуск автотестов
+        run: python -m pytest tests/test_component.py tests/test_api.py tests/test_limiter.py tests/test_resilience.py -v
 
       - name: Сборка Docker-образа
         run: docker build -t enterprise-rag-api:${{ github.sha }} .
 
       - name: Smoke-тестирование запущенного контейнера
         run: |
-          docker run -d -p 8000:8000 --name test-api enterprise-rag-api:${{ github.sha }}
+          docker run -d -p 8000:8000 -e APP_CLIENT_TOKEN=ci-test-token --name test-api enterprise-rag-api:${{ github.sha }}
           for i in {1..30}; do
-            if curl -sf http://localhost:8000/health; then
-              echo "API успешно запущен!"
+            if curl -sf http://localhost:8000/ready; then
+              echo "API готов к работе!"
               docker stop test-api
               exit 0
             fi

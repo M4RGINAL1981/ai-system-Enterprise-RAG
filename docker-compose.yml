@@ -13,11 +13,13 @@ services:
   # 2. Второй контейнер: AI-system-Enterprise-RAG.
   rag-api:
     build: .
-    image: enterprise-rag-api:v0.1.0
-    container_name: rag-enterprise 
-    ports: 
+    image: enterprise-rag-api:v0.2.0
+    container_name: rag-enterprise
+    ports:
       - "8000:8000"
-    environment: 
-      - QDRANT_URL=http://qdrant:6333
-    depends_on: 
+    env_file:
+      - .env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
       - qdrant

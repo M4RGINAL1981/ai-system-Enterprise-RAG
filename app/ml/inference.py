@@ -9,6 +9,7 @@ from sentence_transformers import SentenceTransformer
 from sklearn.metrics.pairwise import cosine_similarity
 import os
 
+from qdrant_client.models import FieldCondition, Filter, MatchValue
 
 @dataclass
 class DocumentChunk:
@@ -53,7 +54,13 @@ class DocumentRetriever:
             self._embed_model = SentenceTransformer(self.embedding_model_name)
         return self._qdrant_client, self._embed_model
 
-    def _retrieve_from_qdrant(self, query: str) -> Tuple[DocumentChunk | None, float]:
+    def _retrieve_from_qdrant(self, query: str, role: str = "client") -> Tuple[list[DocumentChunk], float]:
+
+        if role == "client":
+            q_filter = Filter(must=[FieldCondition(key="access_group", match=MatchValue(value="client"))])
+        else:
+            q_filter = None
+
         client, model = self._get_qdrant()
         # Для моделей E5 запросы всегда подаются с префиксом "query: "
         query_vector = model.encode(f"query: {query}", normalize_embeddings=True).tolist()
@@ -61,40 +68,43 @@ class DocumentRetriever:
         hits = client.query_points(
             collection_name=self.collection_name,
             query=query_vector,
-            limit=1,
+            query_filter = q_filter,
+            limit=3,
         ).points
 
         if not hits:
-            return None, 0.0
+            return [], 0.0
 
-        top_hit = hits[0]
-        payload = top_hit.payload or {}
-        score = round(float(top_hit.score), 3)
+        best_score = round(float(hits[0].score), 3)
+        chunks = []
 
-        chunk = DocumentChunk(
-            chunk_id=str(payload.get("chunk_id", "unknown")),
-            document_name=str(payload.get("document_name", "unknown.pdf")),
-            page_number=int(payload.get("page_number", 1)),
-            text=str(payload.get("text", "")),
-            source_engine="qdrant_dense",
-        )
-        return chunk, score
+        for hit in hits:
+            payload = hit.payload or {}
+            chunk = DocumentChunk(
+                chunk_id=str(payload.get("chunk_id", "unknown")),
+                document_name=str(payload.get("document_name", "unknown.pdf")),
+                page_number=int(payload.get("page_number", 1)),
+                text=str(payload.get("text", "")),
+                source_engine="qdrant_dense",
+            )
+            chunks.append(chunk)
+        return chunks, best_score
 
-    def _retrieve_from_fallback(self, query: str) -> Tuple[DocumentChunk | None, float]:
+    def _retrieve_from_fallback(self, query: str, role: str = "client") -> Tuple[list[DocumentChunk], float]:
         if self.preprocessor is None or self.doc_vectors is None or self.df.empty:
             q_lower = query.lower()
             if "счет" in q_lower or "депо" in q_lower or "депозитар" in q_lower:
                 return (
-                    DocumentChunk(
+                    [DocumentChunk(
                         chunk_id="heuristic_001",
                         document_name="terms-of-depository-activity-180806.pdf",
                         page_number=37,
                         text="Открытие счета депо осуществляется на основании депозитарного договора и документа, удостоверяющего личность.",
                         source_engine="fallback_heuristic",
-                    ),
+                    )],
                     0.50,
                 )
-            return None, 0.0
+            return [], 0.0
 
         query_df = pd.DataFrame([{"text": query, "access_group": "client"}])
         query_vec = self.preprocessor.transform(query_df)
@@ -104,22 +114,22 @@ class DocumentRetriever:
         best_score = round(float(similarities[best_idx]), 3)
         row = self.df.iloc[best_idx]
 
-        chunk = DocumentChunk(
+        chunk = [DocumentChunk(
             chunk_id=str(row["chunk_id"]),
             document_name=str(row["document_name"]),
             page_number=int(row["page_number"]),
             text=str(row["text"]),
             source_engine="fallback_tfidf",
-        )
+        )]
         return chunk, best_score
 
-    def retrieve(self, query: str) -> Tuple[DocumentChunk | None, float]:
+    def retrieve(self, query: str, role: str = "client") -> Tuple[list[DocumentChunk], float]:
         """Ищет фрагмент в Qdrant; при недоступности Qdrant переключается на TF-IDF."""
         if not query.strip():
-            return None, 0.0
+            return [], 0.0
 
         try:
-            return self._retrieve_from_qdrant(query)
+            return self._retrieve_from_qdrant(query, role)
         except Exception:
             # Если Docker-контейнер Qdrant остановлен — срабатывает локальный препроцессор
-            return self._retrieve_from_fallback(query)
+            return self._retrieve_from_fallback(query, role)
