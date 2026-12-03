@@ -1,17 +1,18 @@
 import os
 from datetime import datetime, timezone
-from time import perf_counter 
+from time import perf_counter
 import pandas as pd
-import streamlit as st 
+import streamlit as st
 
 from storage import clear_history, init_db, load_history, save_record, update_review
-from api_client import ApiClientError, check_server_ready, request_prediction 
+from api_client import ApiClientError, check_server_ready, stream_prediction
+from response_validation import ApiResponse, DocumentSource, Metadata, Prediction
 
 init_db()
 
 st.set_page_config(page_title="Enterprise RAG — Регламент БКС Банка", layout="centered")
 st.title("Enterprise RAG — Регламент БКС Банка")
-st.caption("Учебная систама. Не используется для автоматического управления.")
+st.caption("Учебная система. Не используется для автоматического управления.")
 st.session_state.setdefault("history", [])
 st.session_state.setdefault("last_result", None)
 st.session_state.setdefault("last_record_id", None)
@@ -34,17 +35,19 @@ with st.sidebar:
     token = role_tokens[selected_role]
 
 with st.form("rag_query_form"):
-    item_id = st.text_input("Идентификтор сессии", value="UI_SESSION_01")
-    departament = st.selectbox("Поздразделение", ["DEPOSITORY", "CLIENT_SUPPORT", "COMPLIANCE"])
+    item_id = st.text_input("Идентификатор сессии", value="UI_SESSION_01")
+    departament = st.selectbox("Подразделение", ["DEPOSITORY", "CLIENT_SUPPORT", "COMPLIANCE"])
     question = st.text_area(
         "Вопрос по регламенту (от 5 до 1000 символов)",
-        value="Какие документы нужны физическому лицо для открытия счёта депо?"
+        value="Какие документы нужны физическому лицу для открытия счёта депо?",
     )
     submitted = st.form_submit_button("Получить ответ")
 
+streamed_now = False
+
 if submitted:
-    st.session_state["last_result"] = None 
-    if not(len(item_id.strip()) != 0 and len(question.strip()) >= 5):
+    st.session_state["last_result"] = None
+    if not (len(item_id.strip()) != 0 and len(question.strip()) >= 5):
         st.error("Укажите идентификатор и вопрос длиной не менее 5 символов.")
     else:
         payload = {
@@ -62,10 +65,12 @@ if submitted:
         }
 
         started = perf_counter()
+        stream_box = {}
 
         try:
-            with st.spinner("Поиск в Qdrant и генерация ответа Ollama..."):
-                result = request_prediction(api_url, token, payload)
+            st.markdown("### Ответ ассистента")
+            full_answer = st.write_stream(stream_prediction(api_url, token, payload, stream_box))
+            streamed_now = True
         except ApiClientError as exc:
             st.error(exc.message)
             st.warning("Результат по этому обращению не сформирован.")
@@ -73,6 +78,25 @@ if submitted:
                 st.info(f"Рекомендация сервера Retry-After: {exc.retry_after} сек.")
             row.update(status="error", error_code=exc.code)
         else:
+            meta = stream_box["meta"]
+            result = ApiResponse(
+                trace_id=meta["trace_id"],
+                item_id=meta["item_id"],
+                answer=str(full_answer),
+                prediction=Prediction(
+                    relevance_score=meta["relevance_score"],
+                    decision=meta["decision"],
+                    threshold_used=0.82 if meta["source"] in ["qdrant_ollama", "qdrant_only"] else 0.25,
+                ),
+                metadata=Metadata(
+                    model_version=meta["model_version"],
+                    latency_ms=stream_box.get("latency_ms", 0.0),
+                    timestamp_utc=datetime.now(timezone.utc),
+                    source=meta["source"],
+                    degraded=meta["degraded"],
+                ),
+                sources=[DocumentSource(**s) for s in meta.get("sources", [])],
+            )
             st.session_state["last_result"] = result
             row.update(
                 status="degraded" if result.metadata.degraded else "success",
@@ -86,8 +110,7 @@ if submitted:
         finally:
             row["client_ms"] = round((perf_counter() - started) * 1000, 2)
             st.session_state["last_record_id"] = save_record(row)
-            st.session_state["history"] = (st.session_state["history"] + [row])[-100:]    
-
+            st.session_state["history"] = (st.session_state["history"] + [row])[-100:]
 
 result = st.session_state["last_result"]
 if result is not None:
@@ -98,51 +121,46 @@ if result is not None:
     else:
         st.success("Ответ сформирован на основе верифицированных разделов регламента.")
 
-    st.markdown("### Ответ ассистента") 
-    st.write(result.answer)
+    if not streamed_now:
+        st.markdown("### Ответ ассистента")
+        st.write(result.answer)
 
-    col1, col2, col3 = st.columns(3) 
-
+    col1, col2, col3 = st.columns(3)
     col1.metric(
-        "Релевантность", 
-        f"{result.prediction.relevance_score:.3f}" if result.prediction.relevance_score is not None else "Н/Д")
+        "Релевантность",
+        f"{result.prediction.relevance_score:.3f}" if result.prediction.relevance_score is not None else "Н/Д",
+    )
     col2.metric("Решение", result.prediction.decision)
     col3.metric("Источник", result.metadata.source)
 
     if result.sources:
         with st.expander("Подтвержденные первоисточники"):
             for src in result.sources:
-                st.write(f"-**{src.document_name}**, стр. **{src.page_number}** ({src.chunk_id})")
+                st.write(f"- **{src.document_name}**, стр. **{src.page_number}** (`{src.chunk_id}`)")
 
-    b1, b2, b3 = st.columns(3) 
-    review_choice = None 
+    b1, b2, b3 = st.columns(3)
+    review_choice = None
     if b1.button("✅ Верно"):
         review_choice = "Проверено (Верно)"
-        if review_choice and st.session_state["last_record_id"] is not None:
-            st.toast(f"Отметка оператора сохранена в БД: {review_choice}")
-
     elif b2.button("⚠️ На проверку"):
         review_choice = "Назначена проверка"
-        if review_choice and st.session_state["last_record_id"] is not None:
-            st.toast(f"Отметка оператора сохранена в БД: {review_choice}")
-
     elif b3.button("❌ Неверно"):
         review_choice = "Данные неверны"
-        if review_choice and st.session_state["last_record_id"] is not None:     
-            st.toast(f"Отметка оператора сохранена в БД: {review_choice}")
 
     if review_choice:
-        st.session_state["history"][-1]["operator_review"] = review_choice
-        update_review(st.session_state["last_record_id"], review_choice)
-        st.toast(f"Отметка оператора сохранена: {review_choice}")
+        if st.session_state["history"]:
+            st.session_state["history"][-1]["operator_review"] = review_choice
+        if st.session_state["last_record_id"] is not None:
+            update_review(st.session_state["last_record_id"], review_choice)
+        st.toast(f"Отметка оператора сохранена в БД: {review_choice}")
 
-    st.caption(f"""Trace ID: {result.trace_id} | 
-            Версия: {result.metadata.model_version} | 
-            Сервер: {result.metadata.latency_ms} мс |
-            UTC: {result.metadata.timestamp_utc.isoformat()}""")
+    st.caption(
+        f"Trace ID: `{result.trace_id}` | Версия: `{result.metadata.model_version}` | "
+        f"Сервер: `{result.metadata.latency_ms} мс` | UTC: `{result.metadata.timestamp_utc.isoformat()}`"
+    )
 
 st.divider()
-st.subheader("История обращений текущего сеанса")
+st.subheader("История обращений (SQLite)")
 if st.button("Очистить историю"):
     clear_history()
     st.session_state["history"] = []
@@ -153,9 +171,7 @@ st.dataframe(frame, use_container_width=True)
 if not frame.empty:
     st.download_button(
         "Скачать историю в CSV",
-        data = frame.to_csv(index=False).encode("utf-8-sig"),
-        file_name = "rag_session_history.csv",
+        data=frame.to_csv(index=False).encode("utf-8-sig"),
+        file_name="rag_session_history.csv",
         mime="text/csv",
     )
-
-

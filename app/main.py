@@ -1,6 +1,7 @@
 from app.api.schemas import PredictionRequest, PredictionResponse
 from app.services.prediction import RAGPredictionService
 from prometheus_fastapi_instrumentator import Instrumentator
+from fastapi.responses import StreamingResponse
 import time, logging
 
 from app.api.limiter import MemoryRateLimiter
@@ -54,7 +55,11 @@ def ready():
         return {"status": "ready", "model_loaded": True}
 
 @app.post("/api/v1/predict", response_model=PredictionResponse, tags=["Inference"])
-def predict(req: PredictionRequest, client: Client = Depends(admitted_client), service: RAGPredictionService = Depends(get_rag_service)):
+def predict(
+    req: PredictionRequest, 
+    client: Client = Depends(admitted_client), 
+    service: RAGPredictionService = Depends(get_rag_service)
+):
     start = time.perf_counter()
     try:
         response = service.predict(req, role=client.role)
@@ -73,4 +78,12 @@ def predict(req: PredictionRequest, client: Client = Depends(admitted_client), s
     except Exception as exc:
         logger.error(f"Ошибка при обработке запроса {req.item_id}:{exc}")
         raise HTTPException(status_code=500, detail="Ошибка инференса") from exc
+
+@app.post("/api/v1/predict/stream", tags=["Inference"])
+def stream_predict(
+    req: PredictionRequest, 
+    client: Client = Depends(admitted_client), 
+    service: RAGPredictionService = Depends(get_rag_service)
+):
+    return StreamingResponse(service.stream_predict(req, role=client.role), media_type="text/event-stream")
 
