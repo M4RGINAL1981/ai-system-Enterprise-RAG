@@ -35,6 +35,8 @@ services:
       - .env 
     environment:
       - API_URL=http://rag-api:8000
+    volumes:
+      - ./ui_data:/data
     depends_on:
       - rag-api
 

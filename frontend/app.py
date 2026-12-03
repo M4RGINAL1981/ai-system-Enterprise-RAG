@@ -4,13 +4,17 @@ from time import perf_counter
 import pandas as pd
 import streamlit as st 
 
+from storage import clear_history, init_db, load_history, save_record, update_review
 from api_client import ApiClientError, check_server_ready, request_prediction 
+
+init_db()
 
 st.set_page_config(page_title="Enterprise RAG — Регламент БКС Банка", layout="centered")
 st.title("Enterprise RAG — Регламент БКС Банка")
 st.caption("Учебная систама. Не используется для автоматического управления.")
 st.session_state.setdefault("history", [])
 st.session_state.setdefault("last_result", None)
+st.session_state.setdefault("last_record_id", None)
 
 with st.sidebar:
     api_url = os.getenv("API_URL", "http://127.0.0.1:8000")
@@ -81,6 +85,7 @@ if submitted:
             )
         finally:
             row["client_ms"] = round((perf_counter() - started) * 1000, 2)
+            st.session_state["last_record_id"] = save_record(row)
             st.session_state["history"] = (st.session_state["history"] + [row])[-100:]    
 
 
@@ -113,13 +118,22 @@ if result is not None:
     review_choice = None 
     if b1.button("✅ Верно"):
         review_choice = "Проверено (Верно)"
+        if review_choice and st.session_state["last_record_id"] is not None:
+            st.toast(f"Отметка оператора сохранена в БД: {review_choice}")
+
     elif b2.button("⚠️ На проверку"):
         review_choice = "Назначена проверка"
+        if review_choice and st.session_state["last_record_id"] is not None:
+            st.toast(f"Отметка оператора сохранена в БД: {review_choice}")
+
     elif b3.button("❌ Неверно"):
         review_choice = "Данные неверны"
+        if review_choice and st.session_state["last_record_id"] is not None:     
+            st.toast(f"Отметка оператора сохранена в БД: {review_choice}")
 
-    if review_choice and st.session_state["history"]:
+    if review_choice:
         st.session_state["history"][-1]["operator_review"] = review_choice
+        update_review(st.session_state["last_record_id"], review_choice)
         st.toast(f"Отметка оператора сохранена: {review_choice}")
 
     st.caption(f"""Trace ID: {result.trace_id} | 
@@ -130,9 +144,10 @@ if result is not None:
 st.divider()
 st.subheader("История обращений текущего сеанса")
 if st.button("Очистить историю"):
+    clear_history()
     st.session_state["history"] = []
 
-frame = pd.DataFrame(st.session_state["history"])
+frame = load_history(100)
 st.dataframe(frame, use_container_width=True)
 
 if not frame.empty:

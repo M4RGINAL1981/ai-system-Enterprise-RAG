@@ -11,6 +11,7 @@ req.json
 
 # Data Base 
     qdrant_storage/
+    ui_data/
 
 # Distribution / packaging
 .Python
