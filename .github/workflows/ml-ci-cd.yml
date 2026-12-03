@@ -28,6 +28,11 @@ jobs:
       - name: Запуск автотестов
         run: python -m pytest tests/test_component.py tests/test_api.py tests/test_limiter.py tests/test_resilience.py -v
 
+      - name: Run frontend client tests
+        run: |
+          pip install --no-cache-dir -r frontend/requirements.txt 
+          PYTHONPATH=frontend python -m pytest tests_frontend -v
+
       - name: Сборка Docker-образа
         run: docker build -t enterprise-rag-api:${{ github.sha }} .
 

@@ -23,3 +23,17 @@ services:
       - "host.docker.internal:host-gateway"
     depends_on:
       - qdrant
+
+  # 3. Третий контейнер: Frontend
+  rag-ui:
+    build: ./frontend
+    image: rag-ui:v0.1.0
+    container_name: rag-ui
+    ports: 
+      - "8501:8501"
+    env_file: 
+      - .env 
+    environment:
+      - API_URL=http://rag-api:8000
+    depends_on:
+      - rag-api
