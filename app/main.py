@@ -1,5 +1,6 @@
 from app.api.schemas import PredictionRequest, PredictionResponse
 from app.services.prediction import RAGPredictionService
+from prometheus_fastapi_instrumentator import Instrumentator
 import time, logging
 
 from app.api.limiter import MemoryRateLimiter
@@ -38,6 +39,8 @@ def admitted_client(client: Client = Security(require_predict), limiter: MemoryR
     return client
 
 app = FastAPI(title="AI system Enterprise RAG", version=MODEL_VERSION, lifespan=lifespan)
+
+Instrumentator().instrument(app).expose(app, endpoint="/metrics", include_in_schema=True)
 
 @app.get("/health", tags=["Monitoring"]) 
 def health():
